@@ -42,6 +42,7 @@ settingEventUpdate = "DietSettingUpdate"
 settingEventSync = "DietSettingSync"
 lowNutritionAlertEvent = "DietLowNutritionAlert"
 settingActiveKey = "diet_active"
+settingWorldActiveKey = "diet_world_active"
 settingGroupPrefix = "diet_track_"
 settingEffectPrefix = "diet_effect_"
 settingPenaltyPrefix = "diet_penalty_"
@@ -64,6 +65,7 @@ clientSysKey = {
 }
 
 attrPrefix = "diet_nullgr_"
+worldDietActiveKey = attrPrefix + "world_active"
 foodNutritionWorldKey = attrPrefix + "food_rules"
 effectRefreshTick = 1200
 # 默认只有生存和冒险模式参与饮食系统；开启后创造模式也参与，旁观模式始终冻结。
@@ -261,8 +263,16 @@ for groupId in groupOrder:
 
 settingDefs = [
     {
+        "key": settingWorldActiveKey,
+        "name": "均衡饮食 · 房主总开关（关闭后全员暂停）",
+        "control": controlToggle,
+        "default": True,
+        "priority": 9,
+        "groupId": ""
+    },
+    {
         "key": settingActiveKey,
-        "name": "启用均衡饮食（开启后进食与饥饿变化会改变营养值并触发饮食效果；关闭后暂停这些功能）",
+        "name": "均衡饮食 · 个人开关（房主总开关开启时生效）",
         "control": controlToggle,
         "default": True,
         "priority": 10,

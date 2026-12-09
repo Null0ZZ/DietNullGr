@@ -112,8 +112,8 @@ def savePlayerData(playerId, data, compFactory):
     compModAttr.SetAttr(config.attrPrefix + 'consecutive_food_count', data['consecutiveFoodCount'], needRestore=True)
 
 
-# 把内部数据转换为客户端 UI 直接可消费的结构，减少客户端重复读取配置。
-def buildClientData(data):
+# 面板使用世界和个人开关的生效结果，个人设置仍读取自己的存档值。
+def buildClientData(data, worldDietActive):
     groupList = []
     for groupId in config.groupOrder:
         groupConfig = config.groups[groupId]
@@ -126,14 +126,15 @@ def buildClientData(data):
             'tracked': data['tracking'][groupId]
         })
     return {
-        'active': data['active'],
+        'active': worldDietActive and data['active'],
+        'worldActive': worldDietActive,
         'groups': groupList
     }
 
 
 # 服务端和客户端只通过这一条同步事件交换饮食数据，UI 打开、进食、衰减都会复用同一链路。
 def syncToClient(serverSys, playerId, data):
-    serverSys.NotifyToClient(playerId, "DietSyncData", buildClientData(data))
+    serverSys.NotifyToClient(playerId, "DietSyncData", buildClientData(data, serverSys.worldDietActive))
 
 
 # 把通用设置状态压成客户端控件需要的键值，避免客户端直接推断服务端存档字段。
@@ -157,11 +158,15 @@ def buildSettingValues(data):
     return values
 
 
-# 通用设置控件和饮食面板共享服务端数据，任意数据变更后都从这里回填客户端控件默认值。
-def syncSettingToClient(serverSys, playerId, data):
-    serverSys.NotifyToClient(playerId, config.settingEventSync, {
-        'values': buildSettingValues(data)
-    })
+# 世界开关落盘后才允许对全员生效；保存失败时恢复组件缓存，以免后续世界保存写入失败值。
+def saveWorldDietActive(extraDataComp, previousActive, active):
+    if not extraDataComp.SetExtraData(config.worldDietActiveKey, active, False):
+        return False
+    if extraDataComp.SaveExtraData():
+        return True
+    if not extraDataComp.SetExtraData(config.worldDietActiveKey, previousActive, False):
+        print("[DietNullGr] 均衡饮食总开关的存档缓存回滚失败")
+    return False
 
 
 # 记录玩家已经吃过的食物，保留存档中的饮食历史供后续玩法复用。
@@ -656,9 +661,9 @@ def applySetting(data, settingKey, value):
         data['active'] = toggleValue
         result['changed'] = True
         if toggleValue:
-            result['message'] = "均衡饮食已开启。目标：{}".format(config.settingTargetText)
+            result['message'] = "个人均衡饮食已开启。"
         else:
-            result['message'] = "均衡饮食已关闭。目标：{}".format(config.settingTargetText)
+            result['message'] = "个人均衡饮食已关闭。"
         return result
     for groupId in config.groupOrder:
         if settingKey != config.settingGroupKeys[groupId]:
@@ -815,12 +820,12 @@ def handleCommand(command, data):
     if action == "pause":
         data['active'] = False
         result['changed'] = True
-        result['message'] = "均衡饮食已关闭。目标：{}".format(config.settingTargetText)
+        result['message'] = "个人均衡饮食已关闭。"
         return result
     if action == "resume":
         data['active'] = True
         result['changed'] = True
-        result['message'] = "均衡饮食已开启。目标：{}".format(config.settingTargetText)
+        result['message'] = "个人均衡饮食已开启。"
         return result
     if action == "export":
         result['message'] = buildExportText(data)

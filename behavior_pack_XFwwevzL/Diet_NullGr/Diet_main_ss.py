@@ -32,8 +32,11 @@ class DietServerSystem(ServerSystem):
         self.playerDietData = {}
         self.deadPlayers = {}
         self.tickCounter = 0
+        self.worldExtraDataComp = compFactory.CreateExtraData(levelId)
+        savedWorldActive = self.worldExtraDataComp.GetExtraData(config.worldDietActiveKey)
+        self.worldDietActive = savedWorldActive is None or bool(savedWorldActive)
         self.foodNutrition = FoodNutrition.FoodNutritionRules(
-            compFactory.CreateExtraData(levelId), compFactory.CreateItem(levelId)
+            self.worldExtraDataComp, compFactory.CreateItem(levelId)
         )
         self.foodCatalogScan = None
         self.foodCatalogWaiters = {}
@@ -71,7 +74,7 @@ class DietServerSystem(ServerSystem):
                 (gameType == gameTypeEnum.Creative and not config.creativeModeAffected)):
             self._suspendPlayerRuntime(playerId)
         Diet.syncToClient(self, playerId, self.playerDietData[playerId])
-        Diet.syncSettingToClient(self, playerId, self.playerDietData[playerId])
+        self._syncPlayerSettings(playerId, self.playerDietData[playerId])
 
     def DietClientReady(self, args):
         playerId = args['__id__']
@@ -82,7 +85,7 @@ class DietServerSystem(ServerSystem):
                 (gameType == gameTypeEnum.Creative and not config.creativeModeAffected)):
             self._suspendPlayerRuntime(playerId)
         Diet.syncToClient(self, playerId, self.playerDietData[playerId])
-        Diet.syncSettingToClient(self, playerId, self.playerDietData[playerId])
+        self._syncPlayerSettings(playerId, self.playerDietData[playerId])
 
     def DietSettingUpdate(self, args):
         playerId = args['__id__']
@@ -91,6 +94,28 @@ class DietServerSystem(ServerSystem):
         # 口渴和疾病设置共用客户端设置事件，但分别由独立服务端系统持久化，主系统不重复解释这些 key。
         if settingKey in thirstConfig.settingKeys or settingKey in diseaseConfig.settingKeys:
             return
+        if settingKey == config.settingWorldActiveKey:
+            if not playerId or playerId != serverApi.GetHostPlayerId():
+                return
+            worldActive = Diet.parseSettingToggle(value)
+            if worldActive == self.worldDietActive:
+                return
+            # 先写世界存档，再改生效状态和全员面板；写入失败则把房主控件回填为当前值。
+            saved = Diet.saveWorldDietActive(self.worldExtraDataComp, self.worldDietActive, worldActive)
+            message = "§c均衡饮食总开关保存失败，请重试。"
+            if saved:
+                self.worldDietActive = worldActive
+                message = "§a均衡饮食总开关已开启。" if worldActive else "§e均衡饮食总开关已关闭，全员暂停。"
+                for onlinePlayerId in serverApi.GetPlayerList():
+                    if onlinePlayerId not in self.playerDietData:
+                        self.playerDietData[onlinePlayerId] = Diet.loadPlayerData(onlinePlayerId, compFactory)
+                    if not worldActive:
+                        # 清除待展示的饮食提示，已施加的短时效果自然结束，避免移除其他来源的同名效果。
+                        self._clearPlayerDietTips(onlinePlayerId)
+                    Diet.syncToClient(self, onlinePlayerId, self.playerDietData[onlinePlayerId])
+            self.NotifyToClient(playerId, config.settingEventSync, {'values': {settingKey: self.worldDietActive}})
+            self._queueTipMessage(playerId, tipMessageConfig.dietSettingKey, message, tipMessageConfig.priorityNormal)
+            return
         if playerId not in self.playerDietData:
             self.playerDietData[playerId] = Diet.loadPlayerData(playerId, compFactory)
         # 通用设置开关先落服务端存档，再同步面板和设置控件，避免客户端本地状态先行造成计算分叉。
@@ -98,7 +123,7 @@ class DietServerSystem(ServerSystem):
         if settingResult['changed']:
             Diet.savePlayerData(playerId, self.playerDietData[playerId], compFactory)
             Diet.syncToClient(self, playerId, self.playerDietData[playerId])
-            Diet.syncSettingToClient(self, playerId, self.playerDietData[playerId])
+            self._syncPlayerSettings(playerId, self.playerDietData[playerId])
         if settingResult['message']:
             self._queueTipMessage(
                 playerId,
@@ -129,7 +154,7 @@ class DietServerSystem(ServerSystem):
         diseaseSys = serverApi.GetSystem(com.modName, diseaseConfig.ssname)
         diseaseActive = diseaseSys.hasActiveDisease(playerId)
         protected = []
-        if data['active']:
+        if self.worldDietActive and data['active']:
             results = Diet.getMatchedDietResults(data, diseaseActive, diseaseSys.isSugarRushPaused(playerId))
             for result in results:
                 effectConfig = config.dietPenalties[result['id']] if result['kind'] == 'penalty' else config.dietEffects[result['id']]
@@ -247,7 +272,7 @@ class DietServerSystem(ServerSystem):
         data = self.playerDietData[playerId]
         gainValues = {}
         beforeValues = None
-        if data['active']:
+        if self.worldDietActive and data['active']:
             manualUnits = self.foodNutrition.snapshot['rules'].get(itemName)
             # 手动提示需要区分计划增量与封顶后实际到账的增量，疾病仍使用原结算结果。
             if manualUnits is not None:
@@ -293,7 +318,7 @@ class DietServerSystem(ServerSystem):
         if playerId not in self.playerDietData:
             self.playerDietData[playerId] = Diet.loadPlayerData(playerId, compFactory)
         data = self.playerDietData[playerId]
-        if not data['active'] or hunger >= hungerBefore:
+        if not self.worldDietActive or not data['active'] or hunger >= hungerBefore:
             return
         # 网易引擎已提供饥饿值变化事件，这里只在真实下降事件里执行 Diet 原版衰减，避免每 tick 轮询属性。
         beforeValues = Diet.copyDietValues(data)
@@ -330,6 +355,9 @@ class DietServerSystem(ServerSystem):
         if playerId in self.deadPlayers:
             return
         self.deadPlayers[playerId] = True
+        # 关闭期间的死亡也要登记到复活为止，避免房主重新开启后重复事件补扣营养。
+        if not self.worldDietActive:
+            return
         if playerId not in self.playerDietData:
             self.playerDietData[playerId] = Diet.loadPlayerData(playerId, compFactory)
         # 死亡惩罚必须在死亡事件里立即落盘；玩家复活前退出或停服时，退出保存不会覆盖回未扣除的数据。
@@ -375,10 +403,10 @@ class DietServerSystem(ServerSystem):
         if commandResult['changed']:
             Diet.savePlayerData(entityId, self.playerDietData[entityId], compFactory)
             Diet.syncToClient(self, entityId, self.playerDietData[entityId])
-            Diet.syncSettingToClient(self, entityId, self.playerDietData[entityId])
+            self._syncPlayerSettings(entityId, self.playerDietData[entityId])
         if commandResult['openUi']:
             Diet.syncToClient(self, entityId, self.playerDietData[entityId])
-            Diet.syncSettingToClient(self, entityId, self.playerDietData[entityId])
+            self._syncPlayerSettings(entityId, self.playerDietData[entityId])
             self.NotifyToClient(entityId, "OpenDietScreen", {})
         if commandResult['message']:
             self._queueTipMessage(
@@ -390,7 +418,7 @@ class DietServerSystem(ServerSystem):
 
     def OnScriptTickServer(self):
         self.tickCounter += 1
-        if self.tickCounter % config.effectRefreshTick != 0:
+        if not self.worldDietActive or self.tickCounter % config.effectRefreshTick != 0:
             return
         for playerId in serverApi.GetPlayerList():
             if playerId not in self.playerDietData:
@@ -419,6 +447,13 @@ class DietServerSystem(ServerSystem):
                         tipMessageConfig.priorityWarning
                     )
 
+    # 只有房主收到总开关键，客户端据此注册世界控件；个人控件始终回填独立存档值。
+    def _syncPlayerSettings(self, playerId, data):
+        values = Diet.buildSettingValues(data)
+        if playerId == serverApi.GetHostPlayerId():
+            values[config.settingWorldActiveKey] = self.worldDietActive
+        self.NotifyToClient(playerId, config.settingEventSync, {'values': values})
+
     # 登录和模式切换共用此事务，撤销全部饮食效果及尚未展示的饮食提示，但不修改营养存档。
     def _suspendPlayerRuntime(self, playerId):
         compEffect = compFactory.CreateEffect(playerId)
@@ -435,6 +470,11 @@ class DietServerSystem(ServerSystem):
                 if effectName not in removedEffectNames:
                     compEffect.RemoveEffectFromEntity(effectName)
                     removedEffectNames[effectName] = True
+        # 效果撤销后同步清掉等待中的饮食提示，避免冻结后又显示旧的增益或惩罚。
+        self._clearPlayerDietTips(playerId)
+
+    # 世界开关和游戏模式切换共用待展示提示清理。
+    def _clearPlayerDietTips(self, playerId):
         tipMessageSys = serverApi.GetSystem(com.modName, tipMessageConfig.ssname)
         for messageKey in (
                 tipMessageConfig.dietFoodGainKey,

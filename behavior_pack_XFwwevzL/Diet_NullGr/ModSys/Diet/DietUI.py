@@ -25,7 +25,7 @@ class DietUI(ScreenNode):
                 'tracked': True,
                 'diseaseOutline': ''
             })
-        self.dietData = {'active': True, 'groups': defaultGroups}
+        self.dietData = {'active': True, 'worldActive': True, 'groups': defaultGroups}
         self.diseaseData = {'active': []}
         self.selectedDiseaseId = ''
         self.emptyDiseaseData = {
@@ -97,9 +97,11 @@ class DietUI(ScreenNode):
 
     @ViewBinder.binding(ViewBinder.BF_BindString, "#diet_screen.title")
     def bindTitle(self):
+        if not self.dietData['worldActive']:
+            return '均衡饮食（房主总开关已关闭）'
         if self.dietData['active']:
             return '均衡饮食'
-        return '均衡饮食（已暂停）'
+        return '均衡饮食（个人已暂停）'
 
     @ViewBinder.binding(ViewBinder.BF_BindColor, "#diet_screen.title_color")
     def bindTitleColor(self):

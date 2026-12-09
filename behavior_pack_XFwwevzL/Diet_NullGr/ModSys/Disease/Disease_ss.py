@@ -572,15 +572,15 @@ class ServerSys(ServerSystem):
 
     # 疾病条件必须在同一时刻读取 Diet 与 Thirst 服务端真值，客户端显示值不参与判定。
     def _buildNutritionSnapshot(self, playerId, dietData=None):
+        dietSys = serverApi.GetSystem(com.modName, com.ssname)
         if dietData is None:
-            dietSys = serverApi.GetSystem(com.modName, com.ssname)
             dietData = dietSys.playerDietData[playerId]
         thirstSys = serverApi.GetSystem(com.modName, thirstConfig.ssname)
         thirstData = {
             'value': thirstSys.getThirstValue(playerId),
             'enabled': thirstSys.isThirstEnabled(playerId)
         }
-        return Disease.buildNutritionSnapshot(dietData, thirstData)
+        return Disease.buildNutritionSnapshot(dietData, thirstData, dietSys.worldDietActive)
 
     # 创造或旁观模式只冻结疾病运行时表现，服务端疾病进度保持不变，返回生存后可继续结算。
     def _suspendDiseaseEffects(self, playerId, data):

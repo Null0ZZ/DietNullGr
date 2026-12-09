@@ -104,7 +104,8 @@ def savePlayerData(playerId, data, compFactory):
 
 
 # 将现有 Diet 与 Thirst 真值转换成疾病条件使用的统一快照，所有阈值继续保持 0.0-1.0。
-def buildNutritionSnapshot(dietData, thirstData):
+def buildNutritionSnapshot(dietData, thirstData, worldDietActive):
+    dietActive = worldDietActive and dietData['active']
     return {
         'values': {
             'fruits': dietData['values']['fruits'],
@@ -115,11 +116,11 @@ def buildNutritionSnapshot(dietData, thirstData):
             'thirst': thirstData['value'] / config.thirstMaxValue
         },
         'tracking': {
-            'fruits': dietData['active'] and dietData['tracking']['fruits'],
-            'grains': dietData['active'] and dietData['tracking']['grains'],
-            'proteins': dietData['active'] and dietData['tracking']['proteins'],
-            'vegetables': dietData['active'] and dietData['tracking']['vegetables'],
-            'sugars': dietData['active'] and dietData['tracking']['sugars']
+            'fruits': dietActive and dietData['tracking']['fruits'],
+            'grains': dietActive and dietData['tracking']['grains'],
+            'proteins': dietActive and dietData['tracking']['proteins'],
+            'vegetables': dietActive and dietData['tracking']['vegetables'],
+            'sugars': dietActive and dietData['tracking']['sugars']
         },
         'thirstEnabled': thirstData['enabled']
     }
