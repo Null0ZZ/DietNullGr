@@ -56,7 +56,7 @@ class FoodNutritionUI(ScreenNode):
         self.selectedItem = None
         self.detail = None
         self.initialUnits = []
-        self.restorePending = False
+        self.restoreUnits = None
         self.confirmTarget = None
         self.pendingWrite = None
         self.request = None
@@ -455,7 +455,7 @@ class FoodNutritionUI(ScreenNode):
             return
         self.selectedItem = self.visibleFoods[index]
         self.detail = None
-        self.restorePending = False
+        self.restoreUnits = None
         entry = self.catalog.entries[self.selectedItem]
         self.controls['title'].asLabel().SetText('设置食物营养')
         self.GetBaseUIControl(windowPath + '/back/caption').asLabel().SetText('‹ 食物列表')
@@ -478,7 +478,9 @@ class FoodNutritionUI(ScreenNode):
     def _showDetail(self, detail, resetDraft):
         self.detail = detail
         manualUnits = detail['manualUnits']
-        self.initialUnits = manualUnits if manualUnits is not None else [0] * len(config.groupOrder)
+        referenceUnits = detail['referenceUnits']
+        shownUnits = manualUnits if manualUnits is not None else referenceUnits
+        self.initialUnits = shownUnits if shownUnits is not None else [0] * len(config.groupOrder)
         status = statusNames[detail['status']]
         if not self.canEdit:
             status += ' · 只读'
@@ -488,10 +490,14 @@ class FoodNutritionUI(ScreenNode):
             groups = '、'.join(config.groups[groupId]['name'] for groupId in detail['autoGroups'])
             source = '{} · {}'.format('、'.join(detail['autoSources']), groups)
         self.controls['detail/source'].asLabel().SetText(source)
-        showValues = self.canEdit or manualUnits is not None
+        showValues = self.canEdit or shownUnits is not None
+        showReadOnlyValues = not self.canEdit and shownUnits is not None
         title = self.controls['detail/columnTitle']
         title.SetVisible(showValues)
-        title.asLabel().SetText('手动草稿（百分点）' if self.canEdit else '每份手动增量（百分点）')
+        if manualUnits is None and referenceUnits is not None:
+            title.asLabel().SetText('每份基础增量（百分点）')
+        else:
+            title.asLabel().SetText('手动草稿（百分点）' if self.canEdit else '每份手动增量（百分点）')
         self.controls['detail/save'].SetVisible(self.canEdit)
         self.controls['detail/restore'].SetVisible(self.canEdit and manualUnits is not None)
         for index, row in enumerate(self.groupRows):
@@ -499,13 +505,13 @@ class FoodNutritionUI(ScreenNode):
             for name in ('minus', 'plus', 'value'):
                 row[name].SetVisible(self.canEdit)
                 row[name].SetTouchEnable(self.canEdit)
-            row['readOnly'].SetVisible(not self.canEdit and manualUnits is not None)
-            if not self.canEdit and manualUnits is not None:
-                row['readOnly'].asLabel().SetText(FoodNutrition.formatFoodUnits(manualUnits[index]))
+            row['readOnly'].SetVisible(showReadOnlyValues)
+            if showReadOnlyValues:
+                row['readOnly'].asLabel().SetText(FoodNutrition.formatFoodUnits(shownUnits[index]))
             if self.canEdit and resetDraft:
                 row['value'].asTextEditBox().SetEditText(FoodNutrition.formatFoodUnits(self.initialUnits[index]))
         if resetDraft:
-            self.restorePending = False
+            self.restoreUnits = None
             self.controls['detail/feedback'].asLabel().SetText('')
         self.controls['detail/save'].SetTouchEnable(True)
         self.controls['detail/restore'].SetTouchEnable(True)
@@ -518,7 +524,7 @@ class FoodNutritionUI(ScreenNode):
     # 五项合法但等于基准值时可直接退出；暂存恢复默认同样属于未保存改动。
     def _hasDraft(self):
         return (self.detail is not None and self.canEdit and
-                (self.restorePending or self._readDraft() != self.initialUnits))
+                (self.restoreUnits is not None or self._readDraft() != self.initialUnits))
 
     def DetailAction(self, args):
         path = args['ButtonPath']
@@ -528,9 +534,11 @@ class FoodNutritionUI(ScreenNode):
         if name == 'save':
             self._saveDraft(None)
         elif name == 'restore':
-            self.restorePending = True
-            for row in self.groupRows:
-                row['value'].asTextEditBox().SetEditText('0')
+            # 保留预览时的默认值，保存冲突刷新详情后仍可识别最初的恢复草稿。
+            referenceUnits = self.detail['referenceUnits']
+            self.restoreUnits = referenceUnits if referenceUnits is not None else [0] * len(config.groupOrder)
+            for row, units in zip(self.groupRows, self.restoreUnits):
+                row['value'].asTextEditBox().SetEditText(FoodNutrition.formatFoodUnits(units))
             message = '保存后恢复自动计算' if self.detail['autoGroups'] else '保存后回到待设置'
             self.controls['detail/feedback'].asLabel().SetText(message)
         else:
@@ -543,7 +551,7 @@ class FoodNutritionUI(ScreenNode):
                 return
             nextUnits = max(0, min(config.foodNutritionMaxUnits, units + (1 if name == 'plus' else -1)))
             if nextUnits != units:
-                self.restorePending = False
+                self.restoreUnits = None
                 editor.SetEditText(FoodNutrition.formatFoodUnits(nextUnits))
                 self.controls['detail/feedback'].asLabel().SetText('')
 
@@ -553,10 +561,17 @@ class FoodNutritionUI(ScreenNode):
         if None in values:
             self.controls['detail/feedback'].asLabel().SetText('请输入 0–100，步进 0.5')
             return
-        # 恢复草稿以暂存时填入的全零为准，冲突回包更新旧规则时仍保留删除意图。
-        self.restorePending = self.restorePending and not any(values)
-        desiredUnits = None if self.restorePending else values
+        # 保留恢复预览时删除覆盖规则；改填其他数值（包括全零）时保存为手动规则。
+        if values != self.restoreUnits:
+            self.restoreUnits = None
+        desiredUnits = None if self.restoreUnits is not None else values
         previousUnits = self.detail['manualUnits']
+        # 直接保存预填值时继续使用动态计算，避免把自动增量锁定为固定的世界规则。
+        if previousUnits is None and desiredUnits is not None and desiredUnits == self.detail['referenceUnits']:
+            self.controls['detail/feedback'].asLabel().SetText('当前使用自动计算')
+            if target is not None:
+                self._leave(target)
+            return
         self.pendingWrite = {'previousUnits': previousUnits, 'desiredUnits': desiredUnits, 'target': target}
         for row in self.groupRows:
             for name in ('value', 'minus', 'plus'):
@@ -633,7 +648,7 @@ class FoodNutritionUI(ScreenNode):
         self._finishRequest()
         self.selectedItem = None
         self.detail = None
-        self.restorePending = False
+        self.restoreUnits = None
         self.controls['title'].asLabel().SetText('食物营养')
         self.GetBaseUIControl(windowPath + '/back/caption').asLabel().SetText('‹ 均衡饮食')
         self.controls['detail'].SetVisible(False)

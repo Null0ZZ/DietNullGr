@@ -76,11 +76,17 @@ class FoodNutritionRules(object):
         self.cachedCatalogVersion = catalogVersion
         return entries
 
-    # 详情与保存回执使用同一个快照，旧参考值字段保留空值供旧客户端读取。
+    # 只在读取详情时用默认变体和完整分类计算基础增量，避免目录预先计算每件食物。
     def buildDetail(self, itemName):
         sources = []
         autoGroups = Diet.getFoodGroupIds(itemName, 0, self.itemComp, sources, self.foodTagsById[itemName])
         manualUnits = self.snapshot['rules'].get(itemName)
+        referenceUnits = None
+        if autoGroups:
+            itemInfo = self.itemComp.GetItemBasicInfo(itemName, 0)
+            if itemInfo is not None:
+                gains = Diet.calculateGain(itemInfo['foodNutrition'], itemInfo['foodSaturation'], autoGroups)
+                referenceUnits = [int(round(gains.get(groupId, 0) * 200)) for groupId in config.groupOrder]
         return {
             'itemName': itemName,
             'revision': self.snapshot['revision'],
@@ -89,7 +95,7 @@ class FoodNutritionRules(object):
             'manualUnits': manualUnits,
             'autoGroups': autoGroups,
             'autoSources': sources,
-            'referenceUnits': None
+            'referenceUnits': referenceUnits
         }
 
     # 先比对同一物品的旧规则，再保存完整快照；只有落盘成功后进食和目录才看见新规则。
