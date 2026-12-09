@@ -8,21 +8,21 @@
       0
     ],
     "name": "resourcepackqewqRv3qNullGrRP",
-    "uuid": "9d73aae7-f536-4ef8-ab64-baa6faa4e490",
+    "uuid": "0ff37ae7-f5b2-4bb7-b78b-db18b3980bc8",
     "version": [
       6,
       12,
-      9
+      10
     ]
   },
   "modules": [
     {
       "type": "resources",
-      "uuid": "c44f662a-47c4-457f-b8d2-99387c8dc80f",
+      "uuid": "fc3e9ec9-a99b-4976-8e8d-9d5ae034eaa6",
       "version": [
         6,
         12,
-        9
+        10
       ],
       "description": "resourcepackqewqRv3qNullGrRP"
     }
